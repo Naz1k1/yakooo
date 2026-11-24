@@ -1,27 +1,23 @@
 # Yakooo 桌面端
 
-Java 21 和 JavaFX 21 构建的原生任务客户端。任务通过 Spring Boot API 写入 MySQL。
+Java 21 和 JavaFX 21 构建的原生任务客户端。任务先保存在本机 SQLite，连上 Spring Boot 后端后再和 MySQL 同步。
 
 ## 本机启动
 
-先在 `backend` 目录启动后端。按本机实际配置准备数据库连接，以下命令使用本机 `yakooo` 环境文件。
+在 `desktop` 目录运行 `mvn javafx:run`，或双击已安装的 `Yakooo.app`。macOS 数据库位于 `~/Library/Application Support/Yakooo/yakooo.sqlite3`。离线时可以创建、修改和完成任务，关闭应用后待同步操作会保留。
+
+## 同步
+
+在 `backend` 目录启动新版后端。以下命令使用本机 `yakooo` 数据库连接配置：
 
 ```sh
 source ~/.config/yakooo/backend.env
 mvn spring-boot:run
 ```
 
-在另一个终端进入 `desktop` 目录并打开应用。
+启动、保存改动及后端恢复连接时会自动同步。左下角可以查看待同步数量，也可以点「立即同步」。默认后端是 `http://127.0.0.1:8080`，使用 SSH 隧道时可以在左下角「设置」中保存地址。首次启动也可用 `YAKOOO_BACKEND_URL` 指定默认地址。
 
-```sh
-mvn javafx:run
-```
-
-客户端默认连接 `http://127.0.0.1:8080`。SSH 隧道监听其他本地端口时，通过 `YAKOOO_BACKEND_URL` 指定地址。
-
-```sh
-YAKOOO_BACKEND_URL=http://127.0.0.1:18080 mvn javafx:run
-```
+同步按实际修改的字段合并，同一字段以服务器最后处理的修改为准。若服务器已删除对应的任务或清单，应用会提示同步受阻，待同步的修改保留在 SQLite。离线完成的重复任务同步成功后生成下一次。
 
 ## 使用
 
@@ -43,4 +39,4 @@ YAKOOO_BACKEND_URL=http://127.0.0.1:18080 mvn javafx:run
 ./package-macos.sh
 ```
 
-脚本会在 `target/macos.*` 下生成 `Yakooo.app` 和 `.dmg`，并将项目 Logo 加入应用图标。打开 `.dmg` 后可把 `Yakooo.app` 拖到「应用程序」，也可直接双击生成的 `.app`。它自带 Java 运行时，默认连接 `http://127.0.0.1:8080` 的 Spring Boot 服务。
+脚本会在 `target/macos.*` 下生成 `Yakooo.app` 和 `.dmg`，并将项目 Logo 加入应用图标。打开 `.dmg` 后可把 `Yakooo.app` 拖到「应用程序」，也可直接双击生成的 `.app`。它自带 Java 运行时和 SQLite 驱动。

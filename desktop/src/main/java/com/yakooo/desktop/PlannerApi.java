@@ -9,11 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
 
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -36,72 +32,47 @@ final class PlannerApi implements AutoCloseable {
     record TaskEdit(Long listId, String title, String notes, LocalDate dueDate, boolean important) {
     }
 
-    private final URI origin;
+    private final String origin;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private final JsonMapper json = JsonMapper.builder().disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS).build();
 
     PlannerApi(String backendUrl) {
-        origin = URI.create(backendUrl.strip().replaceAll("/+$", ""));
-        if (!("http".equalsIgnoreCase(origin.getScheme()) || "https".equalsIgnoreCase(origin.getScheme()))
-                || origin.getHost() == null || origin.getUserInfo() != null
-                || origin.getQuery() != null || origin.getFragment() != null) {
-            throw new IllegalArgumentException("后端地址须为有效的 HTTP 或 HTTPS URL");
+        origin = normalizeAddress(backendUrl);
+    }
+
+    static String normalizeAddress(String backendUrl) {
+        URI address = URI.create(backendUrl.strip().replaceAll("/+$", ""));
+        if (!("http".equalsIgnoreCase(address.getScheme()) || "https".equalsIgnoreCase(address.getScheme()))
+                || address.getHost() == null || address.getUserInfo() != null
+                || address.getQuery() != null || address.getFragment() != null
+                || address.getPort() == 0 || address.getPort() > 65535) {
+            throw new IllegalArgumentException("请输入有效的 HTTP 或 HTTPS 后端地址。");
+        }
+        return address.toASCIIString();
+    }
+
+    SyncProtocol.Snapshot snapshot() throws IOException, InterruptedException {
+        try {
+            return json.readValue(exchange("/snapshot", null), SyncProtocol.Snapshot.class);
+        } catch (RequestFailed failure) {
+            if (failure.status() == 404) {
+                throw new IllegalStateException("当前后端缺少同步接口，请启动新版后端。", failure);
+            }
+            throw failure;
         }
     }
 
-    List<TaskList> lists() throws IOException, InterruptedException {
-        return json.readValue(exchange("GET", "/lists", null), new TypeReference<List<TaskList>>() {});
+    SyncProtocol.Receipt send(SyncProtocol.Mutation mutation) throws IOException, InterruptedException {
+        return json.readValue(exchange("/mutations", mutation), SyncProtocol.Receipt.class);
     }
 
-    TaskList createList(String name) throws IOException, InterruptedException {
-        return json.readValue(exchange("POST", "/lists", Map.of("name", name)), TaskList.class);
-    }
-
-    List<Task> tasks(String filter) throws IOException, InterruptedException {
-        return json.readValue(exchange("GET", "/tasks?" + filter, null), new TypeReference<List<Task>>() {});
-    }
-
-    Task createTask(TaskDraft task) throws IOException, InterruptedException {
-        return json.readValue(exchange("POST", "/tasks", task), Task.class);
-    }
-
-    Task updateTask(long id, TaskEdit task) throws IOException, InterruptedException {
-        return json.readValue(exchange("PUT", "/tasks/" + id, task), Task.class);
-    }
-
-    void setCompleted(long id, boolean completed) throws IOException, InterruptedException {
-        exchange("PUT", "/tasks/" + id + "/completion", Map.of("completed", completed));
-    }
-
-    void setImportant(long id, boolean important) throws IOException, InterruptedException {
-        exchange("PUT", "/tasks/" + id + "/importance", Map.of("important", important));
-    }
-
-    void setInMyDay(long id, boolean included) throws IOException, InterruptedException {
-        exchange("PUT", "/tasks/" + id + "/my-day", Map.of("included", included));
-    }
-
-    void setDueDate(long id, LocalDate dueDate) throws IOException, InterruptedException {
-        exchange("PUT", "/tasks/" + id + "/due-date", Collections.singletonMap("dueDate", dueDate));
-    }
-
-    void deleteTask(long id) throws IOException, InterruptedException {
-        exchange("DELETE", "/tasks/" + id, null);
-    }
-
-    String address() {
-        return origin.toString();
-    }
-
-    private String exchange(String method, String path, Object payload) throws IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(URI.create(origin + "/api/v1" + path))
+    private String exchange(String path, Object payload) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(origin + "/api/v1/sync" + path))
                 .timeout(Duration.ofSeconds(10))
                 .header("Accept", "application/json");
-        if (payload == null) {
-            request.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
+        if (payload != null) {
             request.header("Content-Type", "application/json")
-                    .method(method, HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)));
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)));
         }
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -116,13 +87,15 @@ final class PlannerApi implements AutoCloseable {
     }
 
     static final class RequestFailed extends IOException {
+        private final int status;
+
         RequestFailed(int status) {
-            super(switch (status) {
-                case 400 -> "请求内容无效，请检查任务或清单字段。";
-                case 404 -> "任务或清单不存在，或当前后端版本缺少该接口。";
-                case 409 -> "数据已变更，请刷新后重试。";
-                default -> "后端请求失败（HTTP " + status + "）。";
-            });
+            super("HTTP " + status);
+            this.status = status;
+        }
+
+        int status() {
+            return status;
         }
     }
 }

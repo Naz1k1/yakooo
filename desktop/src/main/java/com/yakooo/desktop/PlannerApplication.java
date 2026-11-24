@@ -1,7 +1,8 @@
 package com.yakooo.desktop;
 
-import java.net.ConnectException;
-import java.net.http.HttpTimeoutException;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -78,6 +79,7 @@ public final class PlannerApplication extends Application {
     private static final DateTimeFormatter DUE_DATE = DateTimeFormatter.ofPattern("uuuu.MM.dd");
     private static final DateTimeFormatter REMINDER_TIME = DateTimeFormatter.ofPattern("uuuu.MM.dd HH:mm");
     private static final String DEFAULT_BACKEND = "http://127.0.0.1:8080";
+    private static final System.Logger LOG = System.getLogger(PlannerApplication.class.getName());
 
     private enum NavIcon {
         SUN, STAR, CALENDAR, INBOX, LIST
@@ -93,11 +95,11 @@ public final class PlannerApplication extends Application {
         }
     }
 
-    private record Snapshot(List<PlannerApi.TaskList> lists, List<PlannerApi.Task> tasks,
+    private record Snapshot(View view, List<PlannerApi.TaskList> lists, List<PlannerApi.Task> tasks,
                             List<PlannerApi.Task> suggestions) {
     }
 
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("planner-http").factory());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("planner-local").factory());
     private final BooleanProperty writesBlocked = new SimpleBooleanProperty(true);
     private final ListView<PlannerApi.Task> taskRows = new ListView<>();
     private final VBox listLinks = new VBox(3);
@@ -106,7 +108,9 @@ public final class PlannerApplication extends Application {
     private final Label heading = label("", "view-title");
     private final Label date = label("", "view-date");
     private final Label doneCount = label("", "progress-caption");
-    private final Label connection = label("正在连接", "connection-status");
+    private final Label connection = label("正在读取本地数据", "connection-status");
+    private final Label syncAddress = label("", "connection-address");
+    private final Label syncDetail = label("", "connection-detail");
     private final Label emptyTitle = label("正在读取任务…", "empty-title");
     private final Label emptyHint = label("", "muted");
     private final Label errorText = label("", "error-text");
@@ -120,7 +124,10 @@ public final class PlannerApplication extends Application {
     private final ZoneId zone = ZoneId.of(System.getenv().getOrDefault("TASK_ZONE_ID", "Asia/Shanghai"));
 
     private Stage stage;
-    private PlannerApi api;
+    private LocalPlanner store;
+    private PlannerSync sync;
+    private String backendAddress;
+    private PlannerSync.Status networkStatus;
     private String stylesheet;
     private List<PlannerApi.TaskList> lists = List.of();
     private List<PlannerApi.Task> suggestions = List.of();
@@ -131,14 +138,29 @@ public final class PlannerApplication extends Application {
     private long selectAfterLoad;
     private boolean loading;
     private boolean mutating;
-    private boolean online;
+    private boolean localReady;
     private boolean closing;
 
     @Override
     public void start(Stage primaryStage) {
         stage = primaryStage;
-        String address = System.getenv().getOrDefault("YAKOOO_BACKEND_URL", DEFAULT_BACKEND);
-        api = new PlannerApi(address.isBlank() ? DEFAULT_BACKEND : address);
+        try {
+            store = new LocalPlanner(localDatabase(), zone);
+            String savedAddress = store.backendUrl();
+            String configured = savedAddress == null ? System.getenv("YAKOOO_BACKEND_URL") : savedAddress;
+            backendAddress = initialAddress(configured);
+            networkStatus = new PlannerSync.Status(PlannerSync.State.WAITING, store.pendingCount(), "连接后自动同步。");
+        } catch (SQLException | IOException failure) {
+            LOG.log(System.Logger.Level.DEBUG, "Local database could not be opened", failure);
+            Alert notice = new Alert(Alert.AlertType.ERROR, "无法打开本地任务库。请确认该目录可写，且 Yakooo 只打开了一次。");
+            notice.setTitle("Yakooo");
+            notice.setHeaderText(null);
+            notice.showAndWait();
+            Platform.exit();
+            return;
+        }
+        sync = new PlannerSync(store, backendAddress, (status, changed) ->
+                Platform.runLater(() -> syncUpdated(status, changed)));
         stylesheet = Objects.requireNonNull(getClass().getResource("planner.css")).toExternalForm();
         Image logo = new Image(Objects.requireNonNull(getClass().getResource("yakooo-logo.png")).toExternalForm());
 
@@ -158,6 +180,30 @@ public final class PlannerApplication extends Application {
         stage.show();
         Platform.runLater(() -> MacTitleBar.matchBackground(stage, frame));
         refresh();
+        sync.start();
+    }
+
+    private static Path localDatabase() {
+        String override = System.getenv("YAKOOO_DATA_DIR");
+        if (override != null && !override.isBlank()) {
+            return Path.of(override).resolve("yakooo.sqlite3");
+        }
+        Path home = Path.of(System.getProperty("user.home"));
+        Path data = System.getProperty("os.name", "").startsWith("Mac")
+                ? home.resolve(Path.of("Library", "Application Support", "Yakooo"))
+                : home.resolve(".yakooo");
+        return data.resolve("yakooo.sqlite3");
+    }
+
+    private static String initialAddress(String configured) {
+        if (configured != null && !configured.isBlank()) {
+            try {
+                return PlannerApi.normalizeAddress(configured);
+            } catch (IllegalArgumentException invalid) {
+                LOG.log(System.Logger.Level.DEBUG, "Invalid configured backend address", invalid);
+            }
+        }
+        return DEFAULT_BACKEND;
     }
 
     private VBox buildNavigation(Image logo) {
@@ -187,10 +233,17 @@ public final class PlannerApplication extends Application {
         connectionDot.getStyleClass().add("connection-dot");
         connection.setGraphic(connectionDot);
         connection.setGraphicTextGap(8);
-        Label address = label(api.address(), "connection-address");
-        address.setTooltip(new Tooltip(api.address()));
-        address.setMaxWidth(167);
-        VBox connectionInfo = new VBox(5, connection, address);
+        connection.setId("sync-status");
+        syncAddress.setMaxWidth(167);
+        syncDetail.setWrapText(true);
+        syncDetail.setMaxWidth(167);
+        syncDetail.setId("sync-detail");
+        showBackendAddress();
+        Button syncNow = button("立即同步", "sync-control", () -> sync.request());
+        syncNow.setId("sync-now");
+        Button settings = button("设置", "sync-control", this::openSyncSettings);
+        settings.setId("sync-settings");
+        VBox connectionInfo = new VBox(6, connection, syncAddress, syncDetail, new HBox(6, syncNow, settings));
         connectionInfo.getStyleClass().add("connection-info");
         VBox rail = new VBox(28, brand, scroll, connectionInfo);
         rail.getStyleClass().add("navigation-rail");
@@ -387,7 +440,7 @@ public final class PlannerApplication extends Application {
         HBox panelHeading = panelHeading("建议", close);
         VBox entries = new VBox(8);
         if (suggestions.isEmpty()) {
-            String status = loading ? "正在读取建议…" : !online ? "暂时无法读取建议" : "没有可加入的建议";
+            String status = loading ? "正在读取建议…" : !localReady ? "暂时无法读取建议" : "没有可加入的建议";
             entries.getChildren().add(label(status, "detail-meta"));
         } else {
             for (PlannerApi.Task task : suggestions) {
@@ -397,7 +450,7 @@ public final class PlannerApplication extends Application {
                 copy.setMinWidth(0);
                 HBox.setHgrow(copy, Priority.ALWAYS);
                 Button add = button("+", "icon-button", () -> changeTask(() -> {
-                    api.setInMyDay(task.id(), true);
+                    store.setInMyDay(task.id(), true);
                     return null;
                 }));
                 add.setId("add-suggestion-" + task.id());
@@ -443,7 +496,7 @@ public final class PlannerApplication extends Application {
         edit.setId("edit-task");
         edit.setAccessibleText("编辑任务");
         Button myDay = button(task.inMyDay() ? "移出我的一天" : "加入我的一天", "secondary-button", () ->
-                changeTask(() -> { api.setInMyDay(task.id(), !task.inMyDay()); return null; }));
+                changeTask(() -> { store.setInMyDay(task.id(), !task.inMyDay()); return null; }));
         myDay.setId("toggle-my-day");
         Button remove = button("删除任务", "danger-button", () -> confirmDelete(task));
         remove.setId("delete-task");
@@ -491,17 +544,16 @@ public final class PlannerApplication extends Application {
         boolean includeSuggestions = target.equals(MY_DAY) && suggestionsOpen;
         loading = true;
         visible(error, false);
-        syncStatus();
+        renderStatus();
         if (includeSuggestions) {
             renderSuggestions();
         }
-        submit(() -> new Snapshot(api.lists(), api.tasks(target.filter()),
-                includeSuggestions ? api.tasks("view=my-day-suggestions") : List.of()), (snapshot, failure) -> {
+        submit(() -> readSnapshot(target, includeSuggestions), (snapshot, failure) -> {
             if (generation != loadGeneration) {
                 return;
             }
             loading = false;
-            online = failure == null;
+            localReady = failure == null;
             if (failure != null) {
                 suggestions = List.of();
                 showError(failure);
@@ -516,7 +568,8 @@ public final class PlannerApplication extends Application {
                 PlannerApi.Task current = taskRows.getSelectionModel().getSelectedItem();
                 long selected = selectAfterLoad != 0 ? selectAfterLoad : current == null ? 0 : current.id();
                 selectAfterLoad = 0;
-                List<PlannerApi.Task> tasks = target.equals(PLANNED) ? sortedPlan(snapshot.tasks()) : snapshot.tasks();
+                view = snapshot.view();
+                List<PlannerApi.Task> tasks = view.equals(PLANNED) ? sortedPlan(snapshot.tasks()) : snapshot.tasks();
                 taskRows.getItems().setAll(tasks);
                 taskRows.getSelectionModel().clearSelection();
                 tasks.stream().filter(task -> task.id() == selected).findFirst().ifPresent(task -> {
@@ -530,8 +583,18 @@ public final class PlannerApplication extends Application {
             if (suggestionsOpen) {
                 renderSuggestions();
             }
-            syncStatus();
+            renderStatus();
         });
+    }
+
+    private Snapshot readSnapshot(View requested, boolean includeSuggestions) throws SQLException {
+        synchronized (store) {
+            List<PlannerApi.TaskList> availableLists = store.lists();
+            View actualView = requested.listId() == null ? requested : availableLists.stream()
+                    .filter(list -> list.id() == requested.listId()).findFirst().map(View::list).orElse(MY_DAY);
+            return new Snapshot(actualView, availableLists, store.tasks(actualView.filter()),
+                    includeSuggestions ? store.tasks("view=my-day-suggestions") : List.of());
+        }
     }
 
     private List<PlannerApi.Task> sortedPlan(List<PlannerApi.Task> tasks) {
@@ -554,10 +617,50 @@ public final class PlannerApplication extends Application {
             return;
         }
         var draft = new PlannerApi.TaskDraft(view.listId(), title, null, due, view.equals(IMPORTANT), view.equals(MY_DAY));
-        mutate(() -> api.createTask(draft), created -> {
+        mutate(() -> store.createTask(draft), created -> {
             quickTitle.clear();
             selectAfterLoad = created.id();
         }, message -> {});
+    }
+
+    private void openSyncSettings() {
+        TextField input = new TextField(backendAddress);
+        input.setId("sync-url-input");
+        Label message = label("", "error-text");
+        message.setWrapText(true);
+        Dialog<Void> dialog = editor("同步设置", new VBox(9, fieldLabel("后端地址", input), input, message));
+        onSave(dialog, () -> {
+            String address;
+            try {
+                address = PlannerApi.normalizeAddress(input.getText());
+            } catch (IllegalArgumentException invalid) {
+                message.setText("请输入有效的 HTTP 或 HTTPS 后端地址。");
+                return;
+            }
+            setDialogBusy(dialog, true);
+            submit(() -> {
+                store.setBackendUrl(address);
+                return store.pendingCount();
+            }, (pending, failure) -> {
+                if (failure != null) {
+                    dialogError(dialog, message, "无法保存本机的同步设置。");
+                    return;
+                }
+                backendAddress = address;
+                networkStatus = new PlannerSync.Status(PlannerSync.State.WAITING, pending, "正在连接所选后端。");
+                showBackendAddress();
+                renderStatus();
+                sync.useAddress(address);
+                dialog.close();
+            });
+        });
+        dialog.show();
+        Platform.runLater(input::requestFocus);
+    }
+
+    private void showBackendAddress() {
+        syncAddress.setText(backendAddress);
+        syncAddress.setTooltip(new Tooltip(backendAddress));
     }
 
     private void openListEditor() {
@@ -573,7 +676,7 @@ public final class PlannerApplication extends Application {
                 return;
             }
             setDialogBusy(dialog, true);
-            mutate(() -> api.createList(value), created -> {
+            mutate(() -> store.createList(value), created -> {
                 dialog.close();
                 changeView(View.list(created));
             }, reason -> dialogError(dialog, message, reason));
@@ -609,16 +712,17 @@ public final class PlannerApplication extends Application {
                 fieldLabel("到期日", due), dateRow, fieldLabel("备注", notes), notes, message);
         Dialog<Void> dialog = editor("编辑任务", form);
         onSave(dialog, () -> {
-            String value = title.getText().strip();
+            String value = title.getText().equals(task.title()) ? task.title() : title.getText().strip();
             if (value.isBlank() || value.codePointCount(0, value.length()) > 255 || list.getValue() == null) {
                 message.setText("请填写 1–255 个字符的标题并选择清单。");
                 return;
             }
-            String note = notes.getText().strip();
-            var draft = new PlannerApi.TaskEdit(list.getValue().id(), value, note.isEmpty() ? null : note,
-                    due.getValue(), task.important());
+            String editedNotes = notes.getText();
+            String note = editedNotes.equals(Objects.requireNonNullElse(task.notes(), "")) ? task.notes()
+                    : editedNotes.isBlank() ? null : editedNotes.strip();
+            var draft = new PlannerApi.TaskEdit(list.getValue().id(), value, note, due.getValue(), task.important());
             setDialogBusy(dialog, true);
-            mutate(() -> api.updateTask(task.id(), draft), saved -> {
+            mutate(() -> store.updateTask(task, draft), saved -> {
                 selectAfterLoad = saved.id();
                 dialog.close();
             }, reason -> dialogError(dialog, message, reason));
@@ -656,7 +760,7 @@ public final class PlannerApplication extends Application {
 
     private void changeDueDate(PlannerApi.Task task, LocalDate date) {
         changeTask(() -> {
-            api.setDueDate(task.id(), date);
+            store.setDueDate(task.id(), date);
             return null;
         });
     }
@@ -674,7 +778,7 @@ public final class PlannerApplication extends Application {
             }
             setDialogBusy(dialog, true);
             mutate(() -> {
-                api.setDueDate(task.id(), value);
+                store.setDueDate(task.id(), value);
                 return null;
             }, saved -> dialog.close(), reason -> dialogError(dialog, message, reason));
         });
@@ -691,7 +795,7 @@ public final class PlannerApplication extends Application {
         prompt.getDialogPane().getStylesheets().add(stylesheet);
         prompt.getDialogPane().getStyleClass().add("planner-dialog");
         prompt.showAndWait().filter(remove::equals).ifPresent(result ->
-                changeTask(() -> { api.deleteTask(task.id()); return null; }));
+                changeTask(() -> { store.deleteTask(task.id()); return null; }));
     }
 
     private Dialog<Void> editor(String title, VBox form) {
@@ -738,16 +842,17 @@ public final class PlannerApplication extends Application {
         }
         mutating = true;
         visible(error, false);
-        syncStatus();
+        renderStatus();
         submit(operation, (result, failure) -> {
             mutating = false;
             if (failure == null) {
                 success.accept(result);
                 refresh();
+                sync.request();
             } else {
                 String reason = showError(failure);
                 onError.accept(reason);
-                syncStatus();
+                renderStatus();
             }
         });
     }
@@ -763,21 +868,42 @@ public final class PlannerApplication extends Application {
         });
     }
 
-    private void syncStatus() {
-        writesBlocked.set(!online || loading || mutating);
-        connection.setText(loading ? (online ? "正在刷新" : "正在连接") : mutating ? "正在保存" : online ? "后端已连接" : "后端未连接");
-        connection.pseudoClassStateChanged(OFFLINE, !online && !loading);
-        connection.pseudoClassStateChanged(PENDING, loading || mutating);
-        emptyTitle.setText(loading ? "正在读取任务…" : !online ? "暂时无法读取任务" : view.equals(MY_DAY) ? "今天还没有任务" : "暂无任务");
-        emptyHint.setText(loading || !online ? "" : "在上方输入标题，按回车添加任务。");
+    private void syncUpdated(PlannerSync.Status status, boolean changed) {
+        if (closing) {
+            return;
+        }
+        networkStatus = status;
+        renderStatus();
+        if (changed || !displayedDay.equals(today())) {
+            refresh();
+        }
+    }
+
+    private void renderStatus() {
+        writesBlocked.set(!localReady || loading || mutating);
+        var state = networkStatus.state();
+        int pending = networkStatus.pending();
+        String queue = pending + " 项待同步";
+        connection.setText(switch (state) {
+            case WAITING -> pending == 0 ? "本地存储 · 等待同步" : queue;
+            case SYNCING -> pending == 0 ? "正在同步" : "正在同步 · " + pending;
+            case SYNCED -> "已与后端同步";
+            case OFFLINE -> pending == 0 ? "离线 · 本地可用" : "离线 · " + queue;
+            case BLOCKED -> pending == 0 ? "同步受阻" : "同步受阻 · " + queue;
+        });
+        syncDetail.setText(networkStatus.detail());
+        visible(syncDetail, state == PlannerSync.State.BLOCKED);
+        connection.pseudoClassStateChanged(OFFLINE, state == PlannerSync.State.OFFLINE || state == PlannerSync.State.BLOCKED);
+        connection.pseudoClassStateChanged(PENDING, state == PlannerSync.State.WAITING || state == PlannerSync.State.SYNCING);
+        emptyTitle.setText(loading ? "正在读取任务…" : !localReady ? "暂时无法读取任务" : view.equals(MY_DAY) ? "今天还没有任务" : "暂无任务");
+        emptyHint.setText(loading || !localReady ? "" : "在上方输入标题，按回车添加任务。");
     }
 
     private String showError(Exception failure) {
+        LOG.log(System.Logger.Level.DEBUG, "Local task operation failed", failure);
         String message = switch (failure) {
-            case PlannerApi.RequestFailed problem -> problem.getMessage();
-            case ConnectException ignored -> "无法连接后端，请确认服务已启动并检查地址。";
-            case HttpTimeoutException ignored -> "后端响应超时，请刷新后重试。";
-            default -> "无法读取或保存数据，请检查后端连接。";
+            case IllegalArgumentException invalid -> Objects.requireNonNullElse(invalid.getMessage(), "任务内容无效。");
+            default -> "无法读取或保存本地任务，请检查本地数据库。";
         };
         showError(message);
         return message;
@@ -800,8 +926,15 @@ public final class PlannerApplication extends Application {
     public void stop() {
         closing = true;
         worker.shutdownNow();
-        if (api != null) {
-            api.close();
+        if (sync != null) {
+            sync.close();
+        }
+        if (store != null) {
+            try {
+                store.close();
+            } catch (SQLException failure) {
+                LOG.log(System.Logger.Level.DEBUG, "Local database could not be closed", failure);
+            }
         }
     }
 
@@ -836,12 +969,12 @@ public final class PlannerApplication extends Application {
             complete.setOnAction(event -> {
                 PlannerApi.Task item = getItem();
                 complete.setSelected(item.completed());
-                changeTask(() -> { api.setCompleted(item.id(), !item.completed()); return null; });
+                changeTask(() -> { store.setCompleted(item.id(), !item.completed()); return null; });
             });
             star.setOnAction(event -> {
                 PlannerApi.Task item = getItem();
                 star.setSelected(item.important());
-                changeTask(() -> { api.setImportant(item.id(), !item.important()); return null; });
+                changeTask(() -> { store.setImportant(item.id(), !item.important()); return null; });
             });
             VBox copy = new VBox(4, title, metadata);
             copy.setAlignment(Pos.CENTER_LEFT);

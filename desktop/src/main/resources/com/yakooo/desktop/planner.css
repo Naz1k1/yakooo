@@ -90,6 +90,18 @@
 .connection-status:pending .connection-dot { -fx-fill: #6478d0; }
 .connection-status:offline .connection-dot { -fx-fill: #b96031; }
 .navigation-rail .connection-address { -fx-text-fill: -muted; -fx-font-size: 10px; -fx-padding: 0 0 0 15; }
+.navigation-rail .connection-detail { -fx-text-fill: #913e42; -fx-font-size: 11px; }
+.sync-control {
+    -fx-background-color: #edf1f9;
+    -fx-background-radius: 7;
+    -fx-border-color: transparent;
+    -fx-border-radius: 7;
+    -fx-text-fill: #516184;
+    -fx-font-size: 11px;
+    -fx-padding: 5 9;
+}
+.sync-control:hover { -fx-background-color: -selected; -fx-text-fill: -primary-dark; }
+.sync-control:focused { -fx-border-color: -fx-focus-color; }
 
 .work-area { -fx-padding: 24 23 15 23; }
 .view-header {
