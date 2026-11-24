@@ -1,8 +1,11 @@
 package com.yakooo.backend.task;
 
-import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
+import static com.yakooo.backend.task.TaskInput.badRequest;
+import static com.yakooo.backend.task.TaskInput.parseDate;
+import static com.yakooo.backend.task.TaskInput.parseId;
+import static com.yakooo.backend.task.TaskInput.requireText;
+import static com.yakooo.backend.task.TaskInput.validateNotes;
+
 import java.util.List;
 
 import com.yakooo.backend.task.TaskApiService.ListResponse;
@@ -19,7 +22,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 
 @RestController
@@ -52,14 +54,14 @@ public class TaskController {
     @PostMapping("/tasks")
     @ResponseStatus(HttpStatus.CREATED)
     public TaskResponse createTask(@RequestBody CreateTask request) {
-        TaskDetails details = details(parseListId(request.listId()), request.title(), request.notes(), request.dueDate(),
+        TaskDetails details = details(parseId(request.listId(), "listId"), request.title(), request.notes(), request.dueDate(),
                 Boolean.TRUE.equals(request.important()));
         return service.createTask(details, Boolean.TRUE.equals(request.inMyDay()));
     }
 
     @PutMapping("/tasks/{id}")
     public TaskResponse editTask(@PathVariable String id, @RequestBody EditTask request) {
-        Long listId = parseListId(request.listId());
+        Long listId = parseId(request.listId(), "listId");
         if (listId == null) {
             throw badRequest("listId is required");
         }
@@ -75,7 +77,7 @@ public class TaskController {
         if (dueDate == null || (!dueDate.isNull() && !dueDate.isString())) {
             throw badRequest("dueDate is required and must be a yyyy-mm-dd string or null");
         }
-        service.setDueDate(requireId(id, "id"), parseDate(dueDate.isNull() ? null : dueDate.stringValue()));
+        service.setDueDate(requireId(id, "id"), parseDate(dueDate.isNull() ? null : dueDate.stringValue(), "dueDate"));
     }
 
     @PutMapping("/tasks/{id}/completion")
@@ -103,17 +105,8 @@ public class TaskController {
     }
 
     private static TaskDetails details(Long listId, String title, String notes, String dueDate, boolean important) {
-        if (notes != null && notes.getBytes(StandardCharsets.UTF_8).length > 65_535) {
-            throw badRequest("notes must be no more than 65535 bytes in UTF-8");
-        }
-        return new TaskDetails(listId, requireText(title, "title", 255), notes, parseDate(dueDate), important);
-    }
-
-    private static String requireText(String value, String field, int maxLength) {
-        if (value == null || value.isBlank() || value.codePointCount(0, value.length()) > maxLength) {
-            throw badRequest(field + " must be non-blank and no more than " + maxLength + " characters");
-        }
-        return value;
+        validateNotes(notes);
+        return new TaskDetails(listId, requireText(title, "title", 255), notes, parseDate(dueDate, "dueDate"), important);
     }
 
     private static boolean requireBoolean(Boolean value, String field) {
@@ -121,16 +114,6 @@ public class TaskController {
             throw badRequest(field + " is required");
         }
         return value;
-    }
-
-    private static Long parseListId(JsonNode value) {
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (value.isIntegralNumber() && value.canConvertToLong() && value.asLong() > 0) {
-            return value.asLong();
-        }
-        throw badRequest("listId must be a positive integer");
     }
 
     private static long requireId(String value, String field) {
@@ -143,25 +126,6 @@ public class TaskController {
             throw badRequest(field + " must be a positive integer");
         }
         throw badRequest(field + " must be a positive integer");
-    }
-
-    private static LocalDate parseDate(String value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            LocalDate date = LocalDate.parse(value);
-            if (value.length() == 10 && date.getYear() >= 1000) {
-                return date;
-            }
-        } catch (DateTimeParseException ex) {
-            throw badRequest("dueDate must be a valid yyyy-mm-dd date");
-        }
-        throw badRequest("dueDate must be a valid yyyy-mm-dd date");
-    }
-
-    private static ResponseStatusException badRequest(String message) {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
 
     public record CreateList(String name) {

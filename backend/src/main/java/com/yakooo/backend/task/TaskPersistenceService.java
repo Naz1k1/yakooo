@@ -62,12 +62,21 @@ public class TaskPersistenceService {
     @Transactional
     public boolean complete(long taskId) {
         Task task = tasks.findActiveByIdForUpdate(taskId);
-        if (task == null || task.getCompletedAt() != null) {
+        return task != null && completeLockedTask(task, null);
+    }
+
+    boolean completeLockedTask(Task task, Instant recordedAt) {
+        boolean newlyCompleted = task.getCompletedAt() == null;
+        if (!newlyCompleted && recordedAt == null) {
             return false;
         }
 
-        tasks.markCompleted(taskId, Instant.now());
-        if (task.getRecurrenceId() != null) {
+        long taskId = task.getId();
+        Instant completedAt = recordedAt == null ? Instant.now() : recordedAt;
+        // MySQL DATETIME(6) stores microseconds. Keep the remaining nanoseconds for sync.
+        int nanoRemainder = completedAt.getNano() % 1_000;
+        tasks.markCompleted(taskId, completedAt.minusNanos(nanoRemainder), nanoRemainder);
+        if (newlyCompleted && task.getRecurrenceId() != null) {
             int nextOccurrenceNo = Math.incrementExact(task.getOccurrenceNo());
             if (!tasks.hasOccurrence(task.getRecurrenceId(), nextOccurrenceNo)) {
                 Task next = nextOccurrence(task, nextOccurrenceNo);
@@ -77,7 +86,7 @@ public class TaskPersistenceService {
                 attachments.copyForOccurrence(taskId, next.getId());
             }
         }
-        return true;
+        return newlyCompleted;
     }
 
     private Task nextOccurrence(Task task, int number) {

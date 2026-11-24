@@ -31,6 +31,9 @@ public interface TaskMapper extends BaseMapper<Task> {
             ))
             """;
 
+    @Select(SELECT_TASKS + "WHERE " + ACTIVE + "ORDER BY t.list_id, t.sort_order, t.id")
+    List<Task> findActiveTasks();
+
     @Select(SELECT_TASKS + "WHERE " + ACTIVE + "AND t.list_id = #{listId}\n" + TASK_ORDER)
     List<Task> findInList(@Param("listId") long listId);
 
@@ -89,12 +92,17 @@ public interface TaskMapper extends BaseMapper<Task> {
             """)
     boolean hasOccurrence(@Param("recurrenceId") long recurrenceId, @Param("occurrenceNo") int occurrenceNo);
 
-    @Update("UPDATE tasks SET completed_at = #{completedAt} WHERE id = #{id}")
-    int markCompleted(@Param("id") long id, @Param("completedAt") Instant completedAt);
+    @Update("""
+            UPDATE tasks
+            SET completed_at = #{completedAt}, completed_at_nano_remainder = #{nanoRemainder}
+            WHERE id = #{id}
+            """)
+    int markCompleted(@Param("id") long id, @Param("completedAt") Instant completedAt,
+            @Param("nanoRemainder") int nanoRemainder);
 
     @Update("""
             UPDATE tasks t JOIN task_lists l ON l.id = t.list_id
-            SET t.completed_at = NULL
+            SET t.completed_at = NULL, t.completed_at_nano_remainder = 0
             WHERE t.id = #{id} AND t.deleted_at IS NULL AND l.deleted_at IS NULL AND t.completed_at IS NOT NULL
             """)
     int reopen(@Param("id") long id);

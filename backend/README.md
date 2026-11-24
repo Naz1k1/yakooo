@@ -31,6 +31,10 @@ mvn verify
 mvn spring-boot:run
 ```
 
+## 桌面端同步
+
+新版后端首次启动时，Flyway V2 会在原库建立同步标识和操作回执表。桌面端通过 `GET /api/v1/sync/snapshot` 下载清单和任务，通过 `POST /api/v1/sync/mutations` 上传 SQLite 中的待同步操作。同一数据库的同步标识和回执应随 MySQL 一起备份。
+
 ## 健康检查
 
 应用默认监听 8080 端口。启动后请求 `GET /api/health`。

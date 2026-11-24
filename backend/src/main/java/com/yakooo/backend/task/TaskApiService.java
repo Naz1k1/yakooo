@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import com.yakooo.backend.task.mapper.TaskListMapper;
@@ -83,10 +84,16 @@ public class TaskApiService {
     @Transactional
     public TaskResponse editTask(long id, TaskDetails details) {
         Task task = requireActiveTask(id);
-        validateDueDate(task, details.dueDate());
-        applyDetails(task, details);
-        tasks.updateDetails(task);
+        updateDetails(task, details);
         return TaskResponse.fromTask(task, persistence.isInMyDay(id, persistence.currentDay()));
+    }
+
+    @Transactional
+    public void patchTask(long id, UnaryOperator<TaskDetails> patch) {
+        Task task = requireActiveTask(id);
+        TaskDetails current = new TaskDetails(task.getListId(), task.getTitle(), task.getNotes(), task.getDueDate(),
+                Boolean.TRUE.equals(task.getIsImportant()));
+        updateDetails(task, patch.apply(current));
     }
 
     @Transactional
@@ -98,18 +105,28 @@ public class TaskApiService {
 
     @Transactional
     public void setCompletion(long id, boolean completed) {
+        setCompletion(id, completed, null);
+    }
+
+    @Transactional
+    public void setCompletion(long id, boolean completed, Instant completedAt) {
         Task task = requireActiveTask(id);
-        if (completed && task.getCompletedAt() == null) {
-            persistence.complete(id);
-        } else if (!completed && task.getCompletedAt() != null) {
+        if (completed) {
+            persistence.completeLockedTask(task, completedAt);
+        } else if (task.getCompletedAt() != null) {
             tasks.reopen(id);
         }
     }
 
     @Transactional
     public void setMyDay(long id, boolean included) {
+        setMyDay(id, null, included);
+    }
+
+    @Transactional
+    public void setMyDay(long id, LocalDate day, boolean included) {
         requireActiveTask(id);
-        myDay.setAction(id, persistence.currentDay(),
+        myDay.setAction(id, day == null ? persistence.currentDay() : day,
                 included ? TaskMyDayMapper.Action.INCLUDE : TaskMyDayMapper.Action.EXCLUDE);
     }
 
@@ -131,6 +148,12 @@ public class TaskApiService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "List not found");
         }
         return list;
+    }
+
+    private void updateDetails(Task task, TaskDetails details) {
+        validateDueDate(task, details.dueDate());
+        applyDetails(task, details);
+        tasks.updateDetails(task);
     }
 
     private void applyDetails(Task task, TaskDetails details) {

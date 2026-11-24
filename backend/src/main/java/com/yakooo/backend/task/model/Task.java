@@ -20,6 +20,7 @@ public class Task {
     private LocalDate dueDate;
     private Instant remindAt;
     private Instant completedAt;
+    private int completedAtNanoRemainder;
     @TableLogic(value = "null", delval = "UTC_TIMESTAMP(6)")
     private Instant deletedAt;
     private int sortOrder;
@@ -88,6 +89,14 @@ public class Task {
 
     public void setCompletedAt(Instant completedAt) {
         this.completedAt = completedAt;
+    }
+
+    public int getCompletedAtNanoRemainder() {
+        return completedAtNanoRemainder;
+    }
+
+    public void setCompletedAtNanoRemainder(int completedAtNanoRemainder) {
+        this.completedAtNanoRemainder = completedAtNanoRemainder;
     }
 
     public Instant getDeletedAt() {
