@@ -65,7 +65,7 @@ iconutil --convert icns --output "$icon_file" "$icon_set"
 
 output_dir=$(mktemp -d "$project_dir/target/macos.XXXXXXXX")
 # macOS bundle versions must start with a positive number.
-bundle_version=1.0.0
+bundle_version=1.1.0
 "$jpackage_tool" --type app-image --name Yakooo --app-version "$bundle_version" \
     --mac-package-identifier com.yakooo.desktop --icon "$icon_file" --dest "$output_dir" \
     --input "$input_dir" --app-content "$javafx_dir" \
