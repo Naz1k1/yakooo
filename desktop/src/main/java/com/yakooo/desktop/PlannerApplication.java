@@ -156,6 +156,7 @@ public final class PlannerApplication extends Application {
         stage.setMinHeight(630);
         stage.setScene(scene);
         stage.show();
+        Platform.runLater(() -> MacTitleBar.matchBackground(stage, frame));
         refresh();
     }
 
