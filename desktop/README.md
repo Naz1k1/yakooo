@@ -34,3 +34,13 @@ YAKOOO_BACKEND_URL=http://127.0.0.1:18080 mvn javafx:run
 日期分组使用 `TASK_ZONE_ID`，默认 `Asia/Shanghai`。后端使用自定义时区时，客户端也设置相同值。
 
 构建命令为 `mvn clean verify`。
+
+## macOS 安装包
+
+在 macOS 上使用带 `jpackage` 的 JDK 21，从 `desktop` 目录运行：
+
+```sh
+./package-macos.sh
+```
+
+脚本会在 `target/macos.*` 下生成 `Yakooo.app` 和 `.dmg`，并将项目 Logo 加入应用图标。打开 `.dmg` 后可把 `Yakooo.app` 拖到「应用程序」，也可直接双击生成的 `.app`。它自带 Java 运行时，默认连接 `http://127.0.0.1:8080` 的 Spring Boot 服务。
