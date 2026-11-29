@@ -87,6 +87,12 @@ public interface TaskMapper extends BaseMapper<Task> {
     @Update("UPDATE tasks SET is_important = #{important} WHERE id = #{id} AND deleted_at IS NULL")
     void updateImportance(@Param("id") long id, @Param("important") boolean important);
 
+    @Update("UPDATE tasks SET status = #{status} WHERE id = #{id} AND deleted_at IS NULL")
+    void updateStatus(@Param("id") long id, @Param("status") String status);
+
+    @Update("UPDATE tasks SET sort_order = #{sortOrder} WHERE id = #{id} AND deleted_at IS NULL")
+    void updateSortOrder(@Param("id") long id, @Param("sortOrder") int sortOrder);
+
     @Select("""
             SELECT EXISTS (SELECT 1 FROM tasks WHERE recurrence_id = #{recurrenceId} AND occurrence_no = #{occurrenceNo})
             """)

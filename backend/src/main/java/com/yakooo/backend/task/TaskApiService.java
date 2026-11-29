@@ -2,6 +2,7 @@ package com.yakooo.backend.task;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -10,8 +11,10 @@ import java.util.stream.Collectors;
 import com.yakooo.backend.task.mapper.TaskListMapper;
 import com.yakooo.backend.task.mapper.TaskMapper;
 import com.yakooo.backend.task.mapper.TaskMyDayMapper;
+import com.yakooo.backend.task.mapper.TaskStepMapper;
 import com.yakooo.backend.task.model.Task;
 import com.yakooo.backend.task.model.TaskList;
+import com.yakooo.backend.task.model.TaskStep;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,16 +23,22 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class TaskApiService {
 
+    static final String STATUS_TODO = "TODO";
+    static final String STATUS_DOING = "DOING";
+    static final String STATUS_DONE = "DONE";
+
     private final TaskListMapper lists;
     private final TaskMapper tasks;
     private final TaskMyDayMapper myDay;
+    private final TaskStepMapper steps;
     private final TaskPersistenceService persistence;
 
-    public TaskApiService(TaskListMapper lists, TaskMapper tasks, TaskMyDayMapper myDay,
+    public TaskApiService(TaskListMapper lists, TaskMapper tasks, TaskMyDayMapper myDay, TaskStepMapper steps,
             TaskPersistenceService persistence) {
         this.lists = lists;
         this.tasks = tasks;
         this.myDay = myDay;
+        this.steps = steps;
         this.persistence = persistence;
     }
 
@@ -113,9 +122,75 @@ public class TaskApiService {
         Task task = requireActiveTask(id);
         if (completed) {
             persistence.completeLockedTask(task, completedAt);
+            tasks.updateStatus(id, STATUS_DONE);
         } else if (task.getCompletedAt() != null) {
             tasks.reopen(id);
+            tasks.updateStatus(id, STATUS_TODO);
         }
+    }
+
+    @Transactional
+    public void setStatus(long id, String status, Instant completedAt) {
+        Task task = requireActiveTask(id);
+        if (STATUS_DONE.equals(status)) {
+            if (task.getCompletedAt() == null) {
+                persistence.completeLockedTask(task, completedAt);
+            }
+            tasks.updateStatus(id, STATUS_DONE);
+        } else {
+            if (task.getCompletedAt() != null) {
+                tasks.reopen(id);
+            }
+            tasks.updateStatus(id, status);
+        }
+    }
+
+    @Transactional
+    public void setSortOrder(long id, int sortOrder) {
+        requireActiveTask(id);
+        tasks.updateSortOrder(id, sortOrder);
+    }
+
+    @Transactional
+    public long createStep(long taskId, String title) {
+        requireActiveTask(taskId);
+        TaskStep step = new TaskStep();
+        step.setTaskId(taskId);
+        step.setTitle(title);
+        step.setSortOrder(steps.maxSortOrder(taskId) + 1);
+        steps.insert(step);
+        return step.getId();
+    }
+
+    @Transactional
+    public void editStep(long taskId, long stepId, String title) {
+        requireStep(taskId, stepId);
+        steps.updateTitle(stepId, title);
+    }
+
+    @Transactional
+    public void setStepCompletion(long taskId, long stepId, boolean completed, Instant completedAt) {
+        requireStep(taskId, stepId);
+        Instant value = null;
+        if (completed) {
+            value = (completedAt == null ? Instant.now() : completedAt).truncatedTo(ChronoUnit.MICROS);
+        }
+        steps.updateCompletion(stepId, value);
+    }
+
+    @Transactional
+    public void deleteStep(long taskId, long stepId) {
+        requireStep(taskId, stepId);
+        steps.deleteById(stepId);
+    }
+
+    private TaskStep requireStep(long taskId, long stepId) {
+        requireActiveTask(taskId);
+        TaskStep step = steps.findStepById(stepId);
+        if (step == null || step.getTaskId() != taskId) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Task step not found");
+        }
+        return step;
     }
 
     @Transactional

@@ -21,11 +21,19 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-record SyncMutation(String serverId, String operationId, String action, Long taskId, Long listId, JsonNode fields) {
+record SyncMutation(String serverId, String operationId, String action, Long taskId, Long listId, Long stepId,
+        JsonNode fields) {
 
     private static final Set<String> REQUEST_FIELDS = Set.of("serverId", "operationId", "action", "taskId", "listId",
-            "fields");
+            "stepId", "fields");
     private static final Set<String> TASK_DETAILS_FIELDS = Set.of("title", "notes", "dueDate", "important");
+    private static final Set<String> STATUS_FIELDS = Set.of("status", "completedAt");
+    private static final Set<String> SORT_ORDER_FIELDS = Set.of("sortOrder");
+    private static final Set<String> STEP_TITLE_FIELDS = Set.of("title");
+    private static final Set<String> STEP_COMPLETION_FIELDS = Set.of("completed", "completedAt");
+    private static final Set<String> EMPTY_FIELDS = Set.of();
+    private static final Set<String> STATUSES = Set.of(TaskApiService.STATUS_TODO, TaskApiService.STATUS_DOING,
+            TaskApiService.STATUS_DONE);
     private static final Instant MIN_COMPLETION = Instant.parse("1000-01-01T00:00:00Z");
     private static final Instant MAX_COMPLETION_EXCLUSIVE = Instant.parse("+10000-01-01T00:00:00Z");
 
@@ -40,7 +48,7 @@ record SyncMutation(String serverId, String operationId, String action, Long tas
         }
         return new SyncMutation(uuid(request, "serverId"), uuid(request, "operationId"),
                 stringValue(request.path("action"), "action"), parseId(request.get("taskId"), "taskId"),
-                parseId(request.get("listId"), "listId"), fields);
+                parseId(request.get("listId"), "listId"), parseId(request.get("stepId"), "stepId"), fields);
     }
 
     byte[] requestHash() {
@@ -51,6 +59,7 @@ record SyncMutation(String serverId, String operationId, String action, Long tas
                 .put("action", action)
                 .put("taskId", taskId)
                 .put("listId", listId)
+                .put("stepId", stepId)
                 .set("fields", sortedFields);
         try {
             return MessageDigest.getInstance("SHA-256").digest(payload.toString().getBytes(StandardCharsets.UTF_8));
@@ -64,16 +73,67 @@ record SyncMutation(String serverId, String operationId, String action, Long tas
             case "create-list" -> {
                 requireAbsent(taskId, "taskId");
                 requireAbsent(listId, "listId");
+                requireAbsent(stepId, "stepId");
                 rejectUnknownFields(fields, Set.of("name"));
                 String name = requireText(stringValue(fields.path("name"), "name"), "name", 150);
                 yield tasks.createList(name).id();
             }
             case "create-task" -> {
                 requireAbsent(taskId, "taskId");
+                requireAbsent(stepId, "stepId");
                 long targetList = requireId(listId, "listId");
                 rejectUnknownFields(fields, TASK_DETAILS_FIELDS);
                 TaskDetails details = new TaskDetails(targetList, title(), notes(), dueDate(), booleanField("important"));
                 yield tasks.createTask(details, false).id();
+            }
+            case "set-status" -> {
+                long id = requireId(taskId, "taskId");
+                requireAbsent(listId, "listId");
+                requireAbsent(stepId, "stepId");
+                rejectUnknownFields(fields, STATUS_FIELDS);
+                String status = statusField();
+                tasks.setStatus(id, status, optionalCompletionInstant(status));
+                yield id;
+            }
+            case "set-sort-order" -> {
+                long id = requireId(taskId, "taskId");
+                requireAbsent(listId, "listId");
+                requireAbsent(stepId, "stepId");
+                rejectUnknownFields(fields, SORT_ORDER_FIELDS);
+                tasks.setSortOrder(id, sortOrderField());
+                yield id;
+            }
+            case "create-step" -> {
+                long id = requireId(taskId, "taskId");
+                requireAbsent(listId, "listId");
+                requireAbsent(stepId, "stepId");
+                rejectUnknownFields(fields, STEP_TITLE_FIELDS);
+                yield tasks.createStep(id, requireText(stringValue(fields.path("title"), "title"), "title", 255));
+            }
+            case "edit-step" -> {
+                long id = requireId(taskId, "taskId");
+                long step = requireId(stepId, "stepId");
+                requireAbsent(listId, "listId");
+                rejectUnknownFields(fields, STEP_TITLE_FIELDS);
+                tasks.editStep(id, step, requireText(stringValue(fields.path("title"), "title"), "title", 255));
+                yield id;
+            }
+            case "complete-step" -> {
+                long id = requireId(taskId, "taskId");
+                long step = requireId(stepId, "stepId");
+                requireAbsent(listId, "listId");
+                rejectUnknownFields(fields, STEP_COMPLETION_FIELDS);
+                boolean completed = booleanField("completed");
+                tasks.setStepCompletion(id, step, completed, completedAt(completed));
+                yield id;
+            }
+            case "delete-step" -> {
+                long id = requireId(taskId, "taskId");
+                long step = requireId(stepId, "stepId");
+                requireAbsent(listId, "listId");
+                rejectUnknownFields(fields, EMPTY_FIELDS);
+                tasks.deleteStep(id, step);
+                yield id;
             }
             default -> applyToTask(tasks);
         };
@@ -147,6 +207,44 @@ record SyncMutation(String serverId, String operationId, String action, Long tas
         if (value == null) {
             throw badRequest("completedAt is required for a completed task");
         }
+        return parseCompletionInstant(value);
+    }
+
+    private String statusField() {
+        String value = stringValue(fields.path("status"), "status");
+        if (!STATUSES.contains(value)) {
+            throw badRequest("status must be TODO, DOING or DONE");
+        }
+        return value;
+    }
+
+    private int sortOrderField() {
+        JsonNode value = fields.get("sortOrder");
+        if (value == null || !value.isInt()) {
+            throw badRequest("sortOrder must be an integer");
+        }
+        int order = value.intValue();
+        if (order < 0) {
+            throw badRequest("sortOrder must not be negative");
+        }
+        return order;
+    }
+
+    private Instant optionalCompletionInstant(String status) {
+        JsonNode value = fields.get("completedAt");
+        if (value == null || value.isNull()) {
+            if (value != null && !TaskApiService.STATUS_DONE.equals(status)) {
+                throw badRequest("completedAt is only allowed with status DONE");
+            }
+            return null;
+        }
+        if (!TaskApiService.STATUS_DONE.equals(status)) {
+            throw badRequest("completedAt is only allowed with status DONE");
+        }
+        return parseCompletionInstant(stringValue(value, "completedAt"));
+    }
+
+    private static Instant parseCompletionInstant(String value) {
         try {
             Instant instant = Instant.parse(value);
             if (instant.isBefore(MIN_COMPLETION) || !instant.isBefore(MAX_COMPLETION_EXCLUSIVE)) {
