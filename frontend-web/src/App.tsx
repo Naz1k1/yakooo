@@ -5,6 +5,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TaskInspector } from './components/TaskInspector';
 import { TaskListWorkspace } from './components/TaskListWorkspace';
+import { LedgerWorkspace } from './components/ledger/LedgerWorkspace';
 import {
   DEFAULT_ZONE_ID,
   computeMyDaySuggestions,
@@ -13,10 +14,13 @@ import {
   getTodayString,
   isOverdue,
 } from './domain/plannerDates';
+import { useLedgerStore } from './state/useLedgerStore';
 import { usePlannerStore } from './state/usePlannerStore';
+import type { LedgerTab, ToolboxModule } from './types/ledger';
 import type { TaskStep, ViewSelection } from './types/planner';
 
 const THEME_STORAGE_KEY = 'yakooo.web.theme';
+const MODULE_STORAGE_KEY = 'yakooo.web.module';
 
 function loadInitialTheme(): 'light' | 'dark' {
   try {
@@ -30,17 +34,37 @@ function loadInitialTheme(): 'light' | 'dark' {
   return 'light';
 }
 
+function loadInitialModule(): ToolboxModule {
+  try {
+    const saved = localStorage.getItem(MODULE_STORAGE_KEY);
+    if (saved === 'ledger' || saved === 'planner') {
+      return saved;
+    }
+  } catch {
+    // 忽略存储不可用情况
+  }
+  return 'planner';
+}
+
 export function App() {
   const store = usePlannerStore();
   const { snapshot, connectionMode } = store;
 
   const [theme, setTheme] = useState<'light' | 'dark'>(loadInitialTheme);
+  const [activeModule, setActiveModule] = useState<ToolboxModule>(loadInitialModule);
+  const [ledgerTab, setLedgerTab] = useState<LedgerTab>('timeline');
   const [selection, setSelection] = useState<ViewSelection>({ type: 'my-day' });
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showCompleted, setShowCompleted] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const ledgerStore = useLedgerStore({
+    backendUrl: store.backendUrl,
+    connectionMode,
+    onNotify: store.pushToast,
+  });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -50,6 +74,14 @@ export function App() {
       // 忽略存储不可用情况
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MODULE_STORAGE_KEY, activeModule);
+    } catch {
+      // 忽略存储不可用情况
+    }
+  }, [activeModule]);
 
   const todayStr = getTodayString(DEFAULT_ZONE_ID);
 
@@ -117,6 +149,31 @@ export function App() {
   );
 
   const headerMeta = useMemo(() => {
+    if (activeModule === 'ledger') {
+      const activeBook = ledgerStore.books.find((b) => b.id === ledgerStore.activeBookId);
+      const bookName = activeBook?.name ?? '日常账本';
+      switch (ledgerTab) {
+        case 'timeline':
+          return {
+            eyebrow: `LEDGER · ${bookName}`,
+            title: '记账流水',
+            subtitle: `${formatHeaderDate(todayStr)} · 支持一句话秒记与离线记账`,
+          };
+        case 'assets':
+          return {
+            eyebrow: `ASSETS · ${bookName}`,
+            title: '资产账户',
+            subtitle: `共 ${ledgerStore.accounts.length} 个账户 · 实时核算净资产与负债`,
+          };
+        case 'stats':
+          return {
+            eyebrow: `ANALYTICS · ${bookName}`,
+            title: '预算与统计',
+            subtitle: '月度预算控制、每日趋势与分类排行',
+          };
+      }
+    }
+
     switch (selection.type) {
       case 'my-day':
         return {
@@ -154,12 +211,37 @@ export function App() {
         };
       }
     }
-  }, [counts, selection, snapshot.lists, todayStr]);
+  }, [
+    activeModule,
+    counts,
+    ledgerStore.accounts.length,
+    ledgerStore.activeBookId,
+    ledgerStore.books,
+    ledgerTab,
+    selection,
+    snapshot.lists,
+    todayStr,
+  ]);
 
   const handleDeleteTask = async (taskId: number) => {
     await store.deleteTask(taskId);
     if (selectedTaskId === taskId) {
       setSelectedTaskId(null);
+    }
+  };
+
+  const handleChangeModule = (next: ToolboxModule) => {
+    setActiveModule(next);
+    setSearchQuery('');
+    if (next === 'ledger') {
+      setSelectedTaskId(null);
+    }
+  };
+
+  const handleRefresh = () => {
+    void store.refresh();
+    if (activeModule === 'ledger') {
+      void ledgerStore.refresh();
     }
   };
 
@@ -173,14 +255,22 @@ export function App() {
       <Sidebar
         isOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        activeModule={activeModule}
+        onChangeModule={handleChangeModule}
         selection={selection}
         onSelect={setSelection}
         lists={snapshot.lists}
         counts={counts}
         onCreateList={store.createList}
+        ledgerTab={ledgerTab}
+        onSelectLedgerTab={setLedgerTab}
+        books={ledgerStore.books}
+        activeBookId={ledgerStore.activeBookId}
+        onSelectBook={(id) => void ledgerStore.switchBook(id)}
+        onCreateBook={ledgerStore.addBook}
         connectionMode={connectionMode}
-        isSyncing={store.isSyncing}
-        onRefresh={() => void store.refresh()}
+        isSyncing={store.isSyncing || ledgerStore.loading}
+        onRefresh={handleRefresh}
         onOpenSettings={() => setSettingsOpen(true)}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
@@ -205,18 +295,35 @@ export function App() {
           </div>
 
           <div className="header-tools">
+            <div className="mobile-module-pill" aria-label="快速切换功能模块">
+              <button
+                type="button"
+                className={`pill-toggle ${activeModule === 'planner' ? 'is-active' : ''}`}
+                onClick={() => handleChangeModule('planner')}
+              >
+                任务
+              </button>
+              <button
+                type="button"
+                className={`pill-toggle ${activeModule === 'ledger' ? 'is-active' : ''}`}
+                onClick={() => handleChangeModule('ledger')}
+              >
+                记账
+              </button>
+            </div>
+
             <label className="search-box">
               <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
               <input
                 type="search"
-                placeholder="搜索任务或备注…"
+                placeholder={activeModule === 'ledger' ? '搜索分类、账户或备注…' : '搜索任务或备注…'}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="搜索任务"
+                aria-label={activeModule === 'ledger' ? '搜索流水' : '搜索任务'}
               />
             </label>
 
-            {selection.type !== 'board' && selection.type !== 'planned' && (
+            {activeModule === 'planner' && selection.type !== 'board' && selection.type !== 'planned' && (
               <button
                 type="button"
                 className={`pill-toggle ${showCompleted ? 'is-active' : ''}`}
@@ -229,7 +336,7 @@ export function App() {
           </div>
         </header>
 
-        {connectionMode === 'offline' && (
+        {activeModule === 'planner' && connectionMode === 'offline' && (
           <div className="offline-banner" role="alert">
             <div className="offline-banner-text">
               <strong>未连接到 Yakooo 后端</strong>（{store.errorMessage ?? '请确认 backend 在 8080 端口运行'}）。你可以重试连接，或先载入示例数据预览界面。
@@ -245,7 +352,20 @@ export function App() {
           </div>
         )}
 
-        {connectionMode === 'demo' && (
+        {activeModule === 'ledger' && ledgerStore.isLocalMode && (
+          <div className="offline-banner is-demo">
+            <div className="offline-banner-text">
+              当前处于<strong>离线本地记账模式</strong>，你的收支流水与资产余额已自动保存在本机浏览器中。
+            </div>
+            <div className="offline-banner-actions">
+              <button type="button" className="btn-primary" onClick={handleRefresh}>
+                尝试连接后端
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeModule === 'planner' && connectionMode === 'demo' && (
           <div className="offline-banner is-demo">
             <div className="offline-banner-text">
               当前处于<strong>本地示例模式</strong>，你的编辑与看板拖拽仅在当前浏览器生效。
@@ -258,8 +378,15 @@ export function App() {
           </div>
         )}
 
-        <div className="workspace-scroll">
-          {selection.type === 'board' ? (
+        <div className={`workspace-scroll ${activeModule === 'ledger' ? 'is-ledger-scroll' : ''}`}>
+          {activeModule === 'ledger' ? (
+            <LedgerWorkspace
+              store={ledgerStore}
+              activeTab={ledgerTab}
+              onChangeTab={setLedgerTab}
+              searchQuery={searchQuery}
+            />
+          ) : selection.type === 'board' ? (
             <BoardView
               lists={snapshot.lists}
               tasks={snapshot.tasks}
@@ -295,7 +422,7 @@ export function App() {
         </div>
       </main>
 
-      {selectedTask && (
+      {activeModule === 'planner' && selectedTask && (
         <TaskInspector
           key={selectedTask.id}
           task={selectedTask}

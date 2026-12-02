@@ -636,6 +636,7 @@ export function usePlannerStore() {
     errorMessage,
     isSyncing: syncingCount > 0,
     toasts,
+    pushToast,
     dismissToast,
     refresh,
     enterDemoMode,
