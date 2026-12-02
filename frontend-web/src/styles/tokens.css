@@ -1,0 +1,86 @@
+/* «暮蓝手帐 / Dusk Indigo Atelier» 设计令牌 */
+:root {
+  --font-display: 'Fraunces', 'Noto Serif SC', 'Songti SC', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', 'PingFang SC', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* 浅色模式：暖纸底色与暮蓝墨水 */
+  --bg-canvas: #f5f2ea;
+  --bg-rail: #efeae0;
+  --bg-surface: #fdfbf6;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-muted: #e9e3d5;
+  --bg-hover: rgba(52, 80, 158, 0.06);
+  --bg-active: rgba(52, 80, 158, 0.11);
+
+  --text-primary: #1c1b16;
+  --text-secondary: #5a544b;
+  --text-muted: #888072;
+
+  --border-subtle: #e2dccd;
+  --border-strong: #ccc3b0;
+
+  --accent-indigo: #34509e;
+  --accent-indigo-hover: #294184;
+  --accent-indigo-soft: #e4eaf9;
+  --accent-on-indigo: #ffffff;
+
+  --accent-gold: #c08424;
+  --accent-gold-soft: #fdf1d9;
+
+  --status-todo: #5d667e;
+  --status-todo-soft: #eaedf5;
+  --status-doing: #b87816;
+  --status-doing-soft: #fbf0da;
+  --status-done: #287a56;
+  --status-done-soft: #e2f4eb;
+
+  --danger: #ae3826;
+  --danger-soft: #fde8e4;
+
+  --shadow-card: 0 1px 2px rgba(28, 27, 22, 0.05), 0 4px 14px rgba(52, 80, 158, 0.04);
+  --shadow-elevated: 0 10px 30px rgba(24, 30, 56, 0.12), 0 2px 8px rgba(28, 27, 22, 0.06);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+}
+
+[data-theme='dark'] {
+  /* 深色模式：深夜蓝底色与月白文字 */
+  --bg-canvas: #0f1326;
+  --bg-rail: #131830;
+  --bg-surface: #171d38;
+  --bg-surface-elevated: #1e2546;
+  --bg-surface-muted: #242b4d;
+  --bg-hover: rgba(175, 195, 246, 0.08);
+  --bg-active: rgba(175, 195, 246, 0.15);
+
+  --text-primary: #ece9de;
+  --text-secondary: #b9b5a8;
+  --text-muted: #8489a3;
+
+  --border-subtle: #283054;
+  --border-strong: #3b4573;
+
+  --accent-indigo: #afc3f6;
+  --accent-indigo-hover: #c5d4fa;
+  --accent-indigo-soft: rgba(175, 195, 246, 0.16);
+  --accent-on-indigo: #122146;
+
+  --accent-gold: #edc36a;
+  --accent-gold-soft: rgba(237, 195, 106, 0.16);
+
+  --status-todo: #9aa7c9;
+  --status-todo-soft: rgba(154, 167, 201, 0.14);
+  --status-doing: #edc36a;
+  --status-doing-soft: rgba(237, 195, 106, 0.16);
+  --status-done: #6bd4a1;
+  --status-done-soft: rgba(107, 212, 161, 0.15);
+
+  --danger: #ff9c8a;
+  --danger-soft: rgba(255, 130, 108, 0.16);
+
+  --shadow-card: 0 2px 6px rgba(4, 7, 18, 0.35), 0 8px 20px rgba(4, 7, 18, 0.25);
+  --shadow-elevated: 0 18px 42px rgba(4, 7, 18, 0.6);
+}
