@@ -2,6 +2,12 @@ FROM maven:3.9.9-eclipse-temurin-21 AS builder
 
 WORKDIR /workspace
 
+ARG MAVEN_MIRROR=""
+RUN if [ -n "$MAVEN_MIRROR" ]; then \
+      mkdir -p /root/.m2 && \
+      printf '<settings><mirrors><mirror><id>custom</id><mirrorOf>*</mirrorOf><url>%s</url></mirror></mirrors></settings>\n' "$MAVEN_MIRROR" > /root/.m2/settings.xml; \
+    fi
+
 # 先缓存 Maven 依赖以加速后续代码变更构建
 COPY pom.xml .
 RUN mvn -B -DskipTests dependency:go-offline
