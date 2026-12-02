@@ -1,1 +1,3 @@
 .zcode/
+.env
+.DS_Store
